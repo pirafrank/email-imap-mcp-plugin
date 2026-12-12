@@ -104,3 +104,77 @@ def test_unread_counts_then_skips_fetch_when_empty(tmp_path):
     assert result["unread"] == 0 and result["messages"] == [] and all(c[0] == "SEARCH" for c in imap.calls if c[0] in ("SEARCH", "FETCH"))
     result = EmailClient(_cfg(tmp_path), imap_factory=lambda *_: ManyIMAP(70)).unread()
     assert result["unread"] == 70 and len(result["messages"]) == 70
+
+def test_search_starred_only_and_summary_flag(tmp_path):
+    assert build_search_criteria(starred_only=True) == (b"FLAGGED", "")
+    assert build_search_criteria(flagged_only=True) == (b"FLAGGED", "")
+    assert build_search_criteria(unread_only=True, starred_only=True) == (b"UNSEEN FLAGGED", "")
+    class FlaggedIMAP(FakeIMAP):
+        def uid(self, command, uid, payload=None):
+            self.calls.append((command, uid, payload))
+            if command == "SEARCH": return ("OK", [b"5"])
+            msg = EmailMessage(); msg["From"] = "a@b.test"; msg["Subject"] = "Star"; msg.set_content("x")
+            return ("OK", [(b"FLAGS (\\Seen \\Flagged) BODYSTRUCTURE", msg.as_bytes())])
+    imap = FlaggedIMAP()
+    res = EmailClient(_cfg(tmp_path), imap_factory=lambda *_: imap).search(starred_only=True)
+    assert ("SEARCH", b"FLAGGED", None) in imap.calls
+    assert res["messages"][0]["starred"] is True and res["messages"][0]["unread"] is False
+
+def test_starred_gmail_special_use_folder(tmp_path):
+    class GmailIMAP(FakeIMAP):
+        def list(self):
+            return ("OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren \\Flagged) "/" "[Gmail]/Starred"', b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"'])
+        def uid(self, command, uid, payload=None):
+            self.calls.append((command, uid, payload))
+            if command == "SEARCH": return ("OK", [b"10 11"])
+            msg = EmailMessage(); msg["From"] = "a@b.test"; msg["Subject"] = "Starred"; msg["Date"] = "Mon, 01 Jan 2026 10:00:00 +0000"; msg.set_content("x")
+            return ("OK", [(b"FLAGS (\\Seen \\Flagged) BODYSTRUCTURE", msg.as_bytes())])
+    imap = GmailIMAP()
+    res = EmailClient(_cfg(tmp_path), imap_factory=lambda *_: imap).starred()
+    assert res["ok"] and res["starred"] == 2 and res["folder"] == "[Gmail]/Starred"
+    assert [c for c in imap.calls if c[0] == "select"] == [("select", '"[Gmail]/Starred"', True)]
+    assert ("SEARCH", "ALL", None) in imap.calls
+    assert res["messages"][0]["folder"] == "[Gmail]/Starred"
+
+def test_starred_zoho_scans_non_trash_folders_and_sorts(tmp_path):
+    class ZohoIMAP(FakeIMAP):
+        def __init__(self): super().__init__(); self.current = None
+        def list(self):
+            return ("OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren) "/" "Work"', b'(\\HasNoChildren) "/" "Empty"', b'(\\HasNoChildren \\Trash) "/" "Trash"', b'(\\HasNoChildren \\Junk) "/" "Spam"'])
+        def select(self, folder, readonly=False):
+            self.current = folder.strip('"')
+            return super().select(folder, readonly=readonly)
+        def uid(self, command, uid, payload=None):
+            self.calls.append((command, uid, payload))
+            if command == "SEARCH":
+                if self.current == "INBOX": return ("OK", [b"1"])
+                if self.current == "Work": return ("OK", [b"2"])
+                return ("OK", [b""])
+            msg = EmailMessage(); msg["From"] = "a@b.test"
+            if self.current == "INBOX":
+                msg["Subject"] = "Older"; msg["Date"] = "Mon, 01 Jan 2026 10:00:00 +0000"
+            else:
+                msg["Subject"] = "Newer"; msg["Date"] = "Tue, 02 Jan 2026 10:00:00 +0000"
+            msg.set_content("x")
+            return ("OK", [(b"FLAGS (\\Flagged) BODYSTRUCTURE", msg.as_bytes())])
+    imap = ZohoIMAP()
+    res = EmailClient(_cfg(tmp_path), imap_factory=lambda *_: imap).starred()
+    selected = [c[1] for c in imap.calls if c[0] == "select"]
+    assert selected == ['"INBOX"', '"Work"', '"Empty"']
+    assert res["starred"] == 2
+    assert [(m["subject"], m["folder"]) for m in res["messages"]] == [("Newer", "Work"), ("Older", "INBOX")]
+
+def test_mcp_and_cli_expose_starred(tmp_path, monkeypatch, capsys):
+    from email_imap import cli, mcp_server
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('''[accounts.a]\naddress = "me@example.test"\napp_password = "pw"\n[accounts.a.server]\nimap_host = "imap.example.test"\nsmtp_host = "smtp.example.test"\n''')
+    server = mcp_server.create_server(str(cfg_path))
+    tool_names = set(server._tool_manager._tools.keys())
+    assert {"email_search", "email_starred"}.issubset(tool_names)
+    called = {}
+    monkeypatch.setattr(cli.EmailClient, "search", lambda self, *a, **kw: (called.update(kw) or {"ok": True, "total_matches": 0, "messages": []}))
+    monkeypatch.setattr(cli.EmailClient, "starred", lambda self, account=None, max_results=50: {"ok": True, "starred": 0, "messages": []})
+    assert cli.main(["--config", str(cfg_path), "search", "--flagged"]) if False else cli.main(["search", "--config", str(cfg_path), "--flagged"]) == 0
+    assert called["starred_only"] is True
+    assert cli.main(["starred", "--config", str(cfg_path)]) == 0
+    assert "0 starred" in capsys.readouterr().out

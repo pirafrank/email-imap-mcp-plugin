@@ -3,7 +3,7 @@ import email as email_lib
 import imaplib, mimetypes, re, smtplib, ssl, time
 from email.header import decode_header
 from email.message import EmailMessage
-from email.utils import formataddr, formatdate, make_msgid
+from email.utils import formataddr, formatdate, make_msgid, parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable
 from .config import Account, EmailConfig, Servers, resolve_servers
@@ -60,7 +60,7 @@ def _imap_date(value: str):
     return f"{day:02d}-{['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][month-1]}-{year}"
 
 def _quote(value: str) -> str: return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-def build_search_criteria(*, from_address="", to_address="", subject="", text="", since="", before="", unread_only=False):
+def build_search_criteria(*, from_address="", to_address="", subject="", text="", since="", before="", unread_only=False, starred_only=False, flagged_only=False):
     parts = []
     for key, value in (("FROM", from_address), ("TO", to_address), ("SUBJECT", subject), ("TEXT", text)):
         if str(value).strip(): parts.append(f"{key} {_quote(str(value).strip())}")
@@ -70,6 +70,7 @@ def build_search_criteria(*, from_address="", to_address="", subject="", text=""
             if not date: return None, f"invalid {key.lower()} date {value!r}; use YYYY-MM-DD"
             parts.append(f"{key} {date}")
     if unread_only: parts.append("UNSEEN")
+    if starred_only or flagged_only: parts.append("FLAGGED")
     criteria = " ".join(parts) or "ALL"
     return (criteria.encode("ascii") if criteria.isascii() else b"CHARSET UTF-8 " + criteria.encode("utf-8")), ""
 
@@ -118,21 +119,26 @@ class EmailClient:
             unread = len(data[0].split()) if data and data[0] else 0
             return {"ok": True, "account": acct.name, "address": acct.address, "unread_inbox": unread}
         finally: self._close(imap)
+    def _list_folders(self, imap):
+        status, lines = imap.list()
+        if status != "OK": return None
+        result = []
+        for line in (lines or [])[:MAX_FOLDERS]:
+            if not isinstance(line, bytes): continue
+            name = _parse_list_line(line)
+            if name: result.append((name, line.split(b")", 1)[0].lower()))
+        return result
     def folders(self, account=None):
         imap, _ = self._imap(account)
         try:
-            status, lines = imap.list()
-            if status != "OK": raise RuntimeError("could not list folders")
-            folders = []
-            for line in lines[:MAX_FOLDERS]:
-                name = _parse_list_line(line) if isinstance(line, bytes) else None
-                if name: folders.append({"name": name})
-            return {"ok": True, "folders": folders}
+            items = self._list_folders(imap)
+            if items is None: raise RuntimeError("could not list folders")
+            return {"ok": True, "folders": [{"name": name} for name, _ in items]}
         finally: self._close(imap)
     def _fetch(self, imap, uid):
         status, data = imap.uid("FETCH", str(uid), "(BODY.PEEK[])")
         return email_lib.message_from_bytes(data[0][1]) if status == "OK" and data and isinstance(data[0], tuple) else None
-    def _summaries(self, imap, uids):
+    def _summaries(self, imap, uids, folder=None):
         messages = []
         for uid in uids:
             status, fetched = imap.uid("FETCH", uid.decode(), "(BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)] FLAGS BODYSTRUCTURE)")
@@ -142,7 +148,9 @@ class EmailClient:
                 if isinstance(item, tuple): meta += item[0]; raw += item[1]
                 elif isinstance(item, bytes): meta += item
             msg = email_lib.message_from_bytes(raw)
-            messages.append({"uid": uid.decode(), "date": decode_mime_header(msg.get("Date")), "from": decode_mime_header(msg.get("From")), "to": decode_mime_header(msg.get("To")), "subject": decode_mime_header(msg.get("Subject")), "unread": b"\\Seen" not in meta, "has_attachments": b"ATTACHMENT" in meta.upper()})
+            summary = {"uid": uid.decode(), "date": decode_mime_header(msg.get("Date")), "from": decode_mime_header(msg.get("From")), "to": decode_mime_header(msg.get("To")), "subject": decode_mime_header(msg.get("Subject")), "unread": b"\\seen" not in meta.lower(), "starred": b"\\flagged" in meta.lower(), "has_attachments": b"ATTACHMENT" in meta.upper()}
+            if folder is not None: summary["folder"] = folder
+            messages.append(summary)
         return messages
     def search(self, account=None, folder="INBOX", max_results=50, before_uid="", **filters):
         """Newest-first page of matches. Pass the previous page's next_before_uid as before_uid for the next page."""
@@ -172,6 +180,45 @@ class EmailClient:
             uids = (data[0] or b"").split()
             if not uids: return {"ok": True, "folder": "INBOX", "unread": 0, "messages": []}
             return {"ok": True, "folder": "INBOX", "unread": len(uids), "messages": self._summaries(imap, uids[::-1])}
+        finally: self._close(imap)
+    @staticmethod
+    def _date_sort_key(summary):
+        try:
+            dt = parsedate_to_datetime(summary.get("date") or "")
+            return dt.timestamp() if dt.tzinfo else dt.replace(tzinfo=None).timestamp()
+        except Exception:
+            return 0.0
+    def starred(self, account=None, max_results=50):
+        """List starred/flagged messages across the mailbox, newest first."""
+        limit = max(1, min(int(max_results or 50), MAX_RESULTS))
+        imap, _ = self._imap(account)
+        try:
+            items = self._list_folders(imap)
+            if items is None: return {"error": "could not list folders"}
+            flagged_folder = next((n for n, f in items if rb"\flagged" in f), None)
+            all_folder = next((n for n, f in items if rb"\all" in f), None)
+            if flagged_folder or all_folder:
+                target, criteria = (flagged_folder, "ALL") if flagged_folder else (all_folder, "FLAGGED")
+                if (error := self._select(imap, target)): return {"error": error}
+                status, data = imap.uid("SEARCH", criteria)
+                if status != "OK": return {"error": "search failed"}
+                uids = (data[0] or b"").split()
+                if not uids: return {"ok": True, "folder": target, "starred": 0, "messages": []}
+                return {"ok": True, "folder": target, "starred": len(uids), "messages": self._summaries(imap, uids[-limit:][::-1], folder=target)}
+            skip_names = {"trash", "deleted", "deleted items", "deleted messages", "spam", "junk", "junk e-mail"}
+            candidates = [n for n, f in items if rb"\trash" not in f and rb"\junk" not in f and n.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower() not in skip_names]
+            if not candidates: candidates = ["INBOX"]
+            total, messages = 0, []
+            for folder in candidates:
+                if self._select(imap, folder): continue
+                status, data = imap.uid("SEARCH", "FLAGGED")
+                if status != "OK": continue
+                uids = (data[0] or b"").split()
+                if not uids: continue
+                total += len(uids)
+                messages.extend(self._summaries(imap, uids[-limit:][::-1], folder=folder))
+            messages.sort(key=self._date_sort_key, reverse=True)
+            return {"ok": True, "starred": total, "messages": messages[:limit]}
         finally: self._close(imap)
     def read(self, uid, account=None, folder="INBOX"):
         imap, _ = self._imap(account)
