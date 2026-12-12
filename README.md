@@ -7,11 +7,14 @@ Standalone IMAP/SMTP access for Codex. Mailbox reads use read-only folder select
 1. Install the executables (`email-imap` and `email-imap-mcp`) onto your PATH:
 
    ```sh
-   uv tool install --reinstall .     # or: pipx install --force .
+   uv tool install git+https://github.com/pirafrank/email-imap-mcp-plugin.git
+   # or
+   pipx install git+https://github.com/pirafrank/email-imap-mcp-plugin.git
+   # then
    which email-imap-mcp              # should print a path
    ```
 
-   Re-run with `--reinstall` / `--force` after pulling changes, otherwise the old build is kept.
+   Re-run `uv` with `--reinstall` or `pipx` with `--force` to update to a newer commit later.
 
 2. Create the config file (see [Configuration](#configuration)), then verify:
 
