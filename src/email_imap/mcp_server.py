@@ -11,12 +11,14 @@ _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 class _StaticTokenVerifier:
     def __init__(self, expected_token: str) -> None:
-        self._expected_token = expected_token
+        self._expected_token_bytes = expected_token.encode("utf-8")
 
     async def verify_token(self, token: str):
         from mcp.server.auth.provider import AccessToken
 
-        if not token or not hmac.compare_digest(token, self._expected_token):
+        if not token or not hmac.compare_digest(
+            token.encode("utf-8"), self._expected_token_bytes
+        ):
             return None
         return AccessToken(
             token=token,
@@ -118,11 +120,17 @@ def main(argv: list[str] | None = None):
     auth_token = raw_token or None
     allowed_hosts = _parse_allowed_hosts(args.allowed_hosts)
 
-    if args.transport != "stdio" and args.host not in _LOOPBACK_HOSTS and not auth_token:
-        print(
-            "Warning: exposing MCP over HTTP on a non-loopback host without EMAIL_IMAP_MCP_TOKEN / --auth-token.",
-            file=sys.stderr,
-        )
+    if args.transport != "stdio" and args.host not in _LOOPBACK_HOSTS:
+        if not auth_token:
+            print(
+                "Warning: exposing MCP over HTTP on a non-loopback host without EMAIL_IMAP_MCP_TOKEN / --auth-token.",
+                file=sys.stderr,
+            )
+        if not allowed_hosts:
+            print(
+                "Warning: DNS-rebinding protection is disabled on a non-loopback host without --allowed-hosts; any Host header will be accepted.",
+                file=sys.stderr,
+            )
 
     create_server(
         args.config,

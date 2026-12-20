@@ -94,6 +94,7 @@ def test_static_token_verifier():
     assert asyncio.run(verifier.verify_token("wrong")) is None
     assert asyncio.run(verifier.verify_token("super-secret-extra")) is None
     assert asyncio.run(verifier.verify_token("")) is None
+    assert asyncio.run(verifier.verify_token("é")) is None
 
 
 def test_main_defaults_and_env_precedence(monkeypatch):
@@ -148,6 +149,9 @@ def test_main_defaults_and_env_precedence(monkeypatch):
     main(["--transport", "streamable-http", "--auth-token", "cli-token"])
     assert calls[-2][2]["auth_token"] == "cli-token"
 
+    main(["--transport", "streamable-http", "--auth-token", ""])
+    assert calls[-2][2]["auth_token"] is None
+
 
 def test_main_warns_on_non_loopback_without_token(monkeypatch, capsys):
     class FakeServer:
@@ -161,6 +165,7 @@ def test_main_warns_on_non_loopback_without_token(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert "Warning:" in captured.err
     assert "EMAIL_IMAP_MCP_TOKEN" in captured.err
+    assert "--allowed-hosts" in captured.err
 
 
 def test_http_bearer_auth_and_allowed_hosts():

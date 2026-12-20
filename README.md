@@ -84,8 +84,8 @@ Key flags:
 - `--host` / `--port` (default: `127.0.0.1:8000`).
 - `--stateless-http`: enables stateless Streamable HTTP (recommended behind proxies or reconnect-heavy clients).
 - `--read-only`: omits `email_download_attachment` and `email_save_draft`, exposing only the 5 read-only tools.
-- `--auth-token` / `EMAIL_IMAP_MCP_TOKEN`: requires `Authorization: Bearer <token>` on HTTP/SSE requests. Prefer the environment variable (e.g., via a systemd `EnvironmentFile` with mode `0600`) so the secret does not appear in `ps`. `--auth-token` overrides `EMAIL_IMAP_MCP_TOKEN` when both are set.
-- `--allowed-hosts`: comma-separated (or repeated) list of allowed `Host` header values for DNS-rebinding protection when clients connect via a LAN IP or hostname.
+- `--auth-token` / `EMAIL_IMAP_MCP_TOKEN`: requires `Authorization: Bearer <token>` on HTTP/SSE requests. Prefer the environment variable (e.g., via a systemd `EnvironmentFile` with mode `0600`) so the secret does not appear in `ps`. `--auth-token` overrides `EMAIL_IMAP_MCP_TOKEN` when both are set (passing `--auth-token ""` disables auth even if the env var is set).
+- `--allowed-hosts`: comma-separated (or repeated) list of allowed `Host` header values for DNS-rebinding protection when clients connect via a LAN IP or hostname. When omitted on a non-loopback `--host` (e.g. `0.0.0.0`), DNS-rebinding protection is disabled and a warning is printed to stderr.
 
 ### Open WebUI
 
