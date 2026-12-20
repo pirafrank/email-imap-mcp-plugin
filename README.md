@@ -64,6 +64,64 @@ If the client reports `Executable not found in $PATH: email-imap-mcp`, the insta
 
 MCP tools: `email_list_folders`, `email_search`, `email_unread`, `email_starred`, `email_read`, `email_download_attachment`, `email_save_draft`.
 
+## Streamable HTTP (Open WebUI & LiteLLM)
+
+In addition to the default `stdio` transport, `email-imap-mcp` can run over `streamable-http` (or `sse`) for remote/containerized clients such as **Open WebUI** or **LiteLLM Proxy**.
+
+```sh
+EMAIL_IMAP_MCP_TOKEN="$(openssl rand -hex 32)" \
+email-imap-mcp \
+  --transport streamable-http \
+  --host 0.0.0.0 \
+  --port 8000 \
+  --allowed-hosts "192.168.1.50:8000,email-mcp.lan:8000" \
+  --stateless-http
+```
+
+Key flags:
+
+- `--transport {stdio,streamable-http,sse}` (default: `stdio`).
+- `--host` / `--port` (default: `127.0.0.1:8000`).
+- `--stateless-http`: enables stateless Streamable HTTP (recommended behind proxies or reconnect-heavy clients).
+- `--read-only`: omits `email_download_attachment` and `email_save_draft`, exposing only the 5 read-only tools.
+- `--auth-token` / `EMAIL_IMAP_MCP_TOKEN`: requires `Authorization: Bearer <token>` on HTTP/SSE requests. Prefer the environment variable (e.g., via a systemd `EnvironmentFile` with mode `0600`) so the secret does not appear in `ps`. `--auth-token` overrides `EMAIL_IMAP_MCP_TOKEN` when both are set.
+- `--allowed-hosts`: comma-separated (or repeated) list of allowed `Host` header values for DNS-rebinding protection when clients connect via a LAN IP or hostname.
+
+### Open WebUI
+
+1. Go to **Admin Panel → Settings → External Tools → `+` (Add Connection)**.
+2. Set **Type** to `MCP (Streamable HTTP)`.
+3. Set **URL** to `http://<lxc-ip-or-host>:8000/mcp`.
+4. Set **Auth Type** to `Bearer` and paste the value of `EMAIL_IMAP_MCP_TOKEN`.
+
+### LiteLLM Proxy
+
+For a remote HTTP server (e.g., running in an LXC container):
+
+```yaml
+mcp_servers:
+  email_imap:
+    transport: "http"
+    url: "http://192.168.1.50:8000/mcp"
+    headers:
+      Authorization: "Bearer os.environ/EMAIL_IMAP_MCP_TOKEN"
+```
+
+If LiteLLM runs on the same host/container as `email-imap-mcp`, you can also use `stdio`:
+
+```yaml
+mcp_servers:
+  email_imap:
+    transport: "stdio"
+    command: "email-imap-mcp"
+```
+
+### LAN Security Checklist
+
+- Restrict port `8000` with a firewall (on the LXC or Proxmox host) so only Open WebUI / LiteLLM can reach it.
+- Plain HTTP sends both the bearer token and email contents in cleartext on the LAN; put **Caddy** or **Nginx** (TLS) in front of it, or connect over **Tailscale** / **WireGuard**.
+- Use `--read-only` if write/download tools are not needed, or enable tool-call confirmation in Open WebUI for `email_download_attachment` and `email_save_draft`.
+
 ## Configuration
 
 By default, the file is `~/.config/email-imap/config.toml` (Windows: `%APPDATA%/email-imap/config.toml`). Use `--config PATH` to override it.
