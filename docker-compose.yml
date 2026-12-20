@@ -1,0 +1,23 @@
+services:
+  email-imap-mcp:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000" # omit 127.0.0.1 or put behind a reverse proxy for LAN access
+    environment:
+      EMAIL_IMAP_MCP_TOKEN: ${EMAIL_IMAP_MCP_TOKEN}
+      # Add any password env vars referenced in config.toml:
+      # EMAIL_IMAP_PERSONAL_PASSWORD: ${EMAIL_IMAP_PERSONAL_PASSWORD}
+    volumes:
+      - ./config.toml:/config/config.toml:ro
+      # Only needed if not using --read-only:
+      # - ./downloads:/data/downloads
+      # - ./to-send:/data/to-send:ro
+    command:
+      - --transport=streamable-http
+      - --host=0.0.0.0
+      - --port=8000
+      - --stateless-http
+      - --config=/config/config.toml
+      - --allowed-hosts=localhost:8000
+      # - --read-only

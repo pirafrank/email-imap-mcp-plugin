@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+.pytest_cache
+.claude
+.codex-plugin
+build
+tests
+skills
+plan.md
+uv.lock
+*.egg-info
+__pycache__
+*.pyc
+config.toml
+.env

@@ -116,6 +116,98 @@ mcp_servers:
     command: "email-imap-mcp"
 ```
 
+### Headless / LXC Deployment
+
+For a headless host or LXC container, run the server over HTTP. Choose the native
+`systemd --user` path if you want the lightest install and direct access to the
+account's files; choose Docker Compose if you prefer an isolated container or if
+`systemd --user` is not available in the LXC.
+
+#### Option A: systemd --user (native install)
+
+```sh
+# 1. Install the executables into ~/.local/bin (no root, no venv activation)
+uv tool install git+https://github.com/pirafrank/email-imap-mcp-plugin.git
+
+# 2. Create the config and a 0600 environment file for secrets
+install -d -m 700 ~/.config/email-imap
+install -m 600 /dev/null ~/.config/email-imap/mcp.env
+{
+  printf 'EMAIL_IMAP_MCP_TOKEN=%s\n' "$(openssl rand -hex 32)"
+  printf 'EMAIL_IMAP_PERSONAL_PASSWORD=%s\n' 'your-app-password'
+} > ~/.config/email-imap/mcp.env
+$EDITOR ~/.config/email-imap/config.toml   # reference ${EMAIL_IMAP_PERSONAL_PASSWORD}
+```
+
+Create `~/.config/systemd/user/email-imap-mcp.service`:
+
+```ini
+[Unit]
+Description=email-imap MCP server (streamable HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/email-imap/mcp.env
+ExecStart=%h/.local/bin/email-imap-mcp --transport streamable-http --host 0.0.0.0 --port 8000 --stateless-http --config %h/.config/email-imap/config.toml --allowed-hosts 192.168.1.50:8000,email-mcp.lan:8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Adjust `--allowed-hosts` to the IP/hostname and port clients actually use, and add
+`--read-only` if write/download tools are not needed. Then enable it:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now email-imap-mcp.service
+loginctl enable-linger "$USER"   # start at boot without an interactive login (may need sudo)
+journalctl --user -u email-imap-mcp.service -f
+```
+
+If `systemctl --user` fails to connect to a bus in a minimal LXC, install a user
+D-Bus session or use the Docker Compose option below. `email-imap-mcp` does not
+read `mcp.env` itself: the unit injects those variables so config references like
+`${EMAIL_IMAP_PERSONAL_PASSWORD}` resolve.
+
+#### Option B: Docker Compose
+
+The repository includes `Dockerfile` and `docker-compose.yml`. The container
+reads the config from `./config.toml` and expects secret variables in the
+compose environment.
+
+```sh
+# 1. Provide secrets (compose reads .env automatically)
+install -m 600 /dev/null .env
+{
+  printf 'EMAIL_IMAP_MCP_TOKEN=%s\n' "$(openssl rand -hex 32)"
+  printf "EMAIL_IMAP_PERSONAL_PASSWORD='%s'\n" 'your-app-password'
+} > .env
+
+# 2. Put the config next to docker-compose.yml (mounted read-only at /config/config.toml)
+#    Ensure it is readable by the container's non-root appuser (avoid root-only 0600).
+$EDITOR config.toml
+
+# 3. Uncomment the EMAIL_IMAP_PERSONAL_PASSWORD line in docker-compose.yml,
+#    then start the container
+docker compose up -d --build
+docker compose logs -f
+```
+
+By default Compose binds the port to `127.0.0.1:8000` and allows only
+`--allowed-hosts=localhost:8000`. For a client on another host, bind the port on
+the LAN (or put a reverse proxy in front) and add the client-facing
+`<lxc-ip-or-host>:8000` value to `--allowed-hosts` in `docker-compose.yml`.
+Leave the download/draft volumes commented out when passing `--read-only`. If
+you uncomment them, also set `download_dir = "/data/downloads"` (and
+`attachment_roots = ["/data/to-send"]`) in `config.toml` and ensure
+`./downloads` is writable by `appuser`. Single-quote passwords containing `$`
+in `.env` so Compose does not interpolate them. `.env` and `config.toml` are
+listed in `.gitignore` to keep them out of version control.
+
 ### LAN Security Checklist
 
 - Restrict port `8000` with a firewall (on the LXC or Proxmox host) so only Open WebUI / LiteLLM can reach it.
