@@ -267,9 +267,12 @@ class EmailClient:
                 if (error := self._select(imap, reply_to_folder)): return {"error": error}
                 status, data = imap.uid("FETCH", str(reply_to_uid), "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES SUBJECT)])")
                 if status != "OK" or not data or not isinstance(data[0], tuple): return {"error": f"reply target {reply_to_uid} not found in {reply_to_folder}"}
-                original = email_lib.message_from_bytes(data[0][1]); message_id = str(original.get("Message-ID", "")).strip()
-                if message_id: msg["In-Reply-To"] = message_id; msg["References"] = f"{str(original.get('References','')).strip()} {message_id}".strip()
-                if not subject: subject = decode_mime_header(original.get("Subject")); subject = subject if subject.lower().startswith("re:") else "Re: " + subject
+                original = email_lib.message_from_bytes(data[0][1])
+                # compat32 parsing preserves CRLF+WSP in folded headers (e.g. a long References chain);
+                # EmailMessage rejects \r/\n in header values, so unfold by collapsing all whitespace.
+                message_id = " ".join(str(original.get("Message-ID", "")).split())
+                if message_id: msg["In-Reply-To"] = message_id; msg["References"] = " ".join(f"{original.get('References','')} {message_id}".split())
+                if not subject: subject = " ".join(decode_mime_header(original.get("Subject")).split()); subject = subject if subject.lower().startswith("re:") else "Re: " + subject
             msg["Subject"] = subject; msg.set_content(body)
             allowed = (self.config.download_dir, *self.config.attachment_roots)
             for raw in attachments or []:

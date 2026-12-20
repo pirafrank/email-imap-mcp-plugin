@@ -78,6 +78,50 @@ def test_save_draft_appends_to_drafts_and_never_sends(tmp_path):
     assert call[1] == '"Entwuerfe"' and call[2] == "(\\Draft)" and b"Subject: Hi" in call[4]
     assert not hasattr(client, "send")
 
+def test_save_draft_reply_unfolds_folded_references(tmp_path):
+    # Regression: a folded References header (CRLF + tab) in the original raised
+    # ValueError ("Header values may not contain linefeed...") before APPEND.
+    path = tmp_path / "config.toml"
+    path.write_text('''[accounts.a]\naddress = "me@example.test"\napp_password = "pw"\n[accounts.a.server]\nimap_host = "imap.example.test"\nsmtp_host = "smtp.example.test"\n''')
+    class ReplyIMAP(FakeIMAP):
+        def list(self): return ("OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren \\Drafts) "/" "Drafts"'])
+        def append(self, *args): self.calls.append(("append", *args)); return ("OK", [])
+        def uid(self, command, uid, payload=None):
+            self.calls.append((command, uid, payload))
+            raw = (b"Message-ID: <parent@zoho.eu>\r\n"
+                   b"References: <a@x> <b@x> <c@x>\r\n"
+                   b"\t<d@x> <e@x>\r\n"
+                   b"Subject: Hello\r\n\r\n")
+            return ("OK", [(b"HEADER.FIELDS", raw)])
+    imap = ReplyIMAP()
+    client = EmailClient(load_config(path), imap_factory=lambda *_: imap, smtp_factory=lambda *_: (_ for _ in ()).throw(AssertionError("SMTP must not be used")))
+    result = client.save_draft("you@example.test", "", "body", reply_to_uid="45131")
+    assert result["ok"] and result["subject"] == "Re: Hello"
+    payload = [c for c in imap.calls if c[0] == "append"][0][4]
+    assert b"In-Reply-To: <parent@zoho.eu>" in payload
+    assert b"References: <a@x> <b@x> <c@x> <d@x> <e@x> <parent@zoho.eu>" in payload
+    assert b"\t" not in payload.split(b"\r\n\r\n", 1)[0]
+
+def test_save_draft_reply_unfolds_folded_subject(tmp_path):
+    # Regression: a folded Subject also raised the same linefeed ValueError when
+    # deriving the reply subject from the original message.
+    path = tmp_path / "config.toml"
+    path.write_text('''[accounts.a]\naddress = "me@example.test"\napp_password = "pw"\n[accounts.a.server]\nimap_host = "imap.example.test"\nsmtp_host = "smtp.example.test"\n''')
+    class ReplyIMAP(FakeIMAP):
+        def list(self): return ("OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren \\Drafts) "/" "Drafts"'])
+        def append(self, *args): self.calls.append(("append", *args)); return ("OK", [])
+        def uid(self, command, uid, payload=None):
+            self.calls.append((command, uid, payload))
+            raw = (b"Message-ID: <parent@zoho.eu>\r\n"
+                   b"Subject: Hello\r\n world\r\n\r\n")
+            return ("OK", [(b"HEADER.FIELDS", raw)])
+    imap = ReplyIMAP()
+    client = EmailClient(load_config(path), imap_factory=lambda *_: imap, smtp_factory=lambda *_: (_ for _ in ()).throw(AssertionError("SMTP must not be used")))
+    result = client.save_draft("you@example.test", "", "body", reply_to_uid="45131")
+    assert result["ok"] and result["subject"] == "Re: Hello world"
+    payload = [c for c in imap.calls if c[0] == "append"][0][4]
+    assert b"Subject: Re: Hello world" in payload.split(b"\r\n\r\n", 1)[0]
+
 def _cfg(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text('''[accounts.a]\naddress = "me@example.test"\napp_password = "pw"\n[accounts.a.server]\nimap_host = "imap.example.test"\nsmtp_host = "smtp.example.test"\n''')
